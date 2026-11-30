@@ -2,6 +2,7 @@ from copy import deepcopy
 import struct
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from reconstruction.world import WorldStore
 from reconstruction.dialogue import DialogueStore
@@ -9,6 +10,9 @@ from reconstruction.auriga import AurigaRenderer
 from reconstruction.branches import build_merged, conversation_path
 from reconstruction.quest_info import collect_quest_info_links, quest_flow_rows, render_quest_info
 from reconstruction.quests import ADD_LENGTHS
+from reconstruction.quest_reference import (
+    load_quest_references, questinfo_comparison, questinfo_draft, questinfo_rules_draft,
+)
 from tests.support.world import map_packet, actor_packet
 from tests.support.dialogue import packet
 from tests.support.branches import NPC
@@ -29,6 +33,66 @@ def talk(pid, data=b'', direction='RECV', timestamp=1.0):
 
 
 class QuestInfoLinkTests(unittest.TestCase):
+    def test_questinfo_numeric_comparison_requires_explicit_npc_scope(self):
+        self.assertEqual(questinfo_comparison('BaseLevel', '>=', 99), 'BaseLevel >= 99')
+        self.assertEqual(questinfo_comparison('QUEST_PROGRESS', '==', 2), 'QUEST_PROGRESS == 2')
+        clause = questinfo_comparison("'phase", '>=', 3, 'NPC "A"')
+        self.assertEqual(clause, 'getvariableofnpc(\'phase, "NPC \\"A\\"") >= 3')
+        for variable, npc in (("'phase", ''), ('BaseLevel', 'NPC'), ('value; end', '')):
+            with self.subTest(variable=variable, npc=npc), self.assertRaises(ValueError):
+                questinfo_comparison(variable, '>=', 1, npc)
+
+    def test_quest_reference_cp932_and_manual_draft(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'quests.lua'
+            text = (
+                'QuestInfoList = {\n\t[1] = {},\n\t[2] = {\n'
+                '\t\tTitle = "試験",\n\t\tDescription = {\n'
+                '\t\t\t"<NAVI>[案内]<INFO>test,11,22,0,1,0</INFO></NAVI>",\n'
+                '\t\t\t"<ITEM>[素材]<INFO>1036</INFO></ITEM>を1個渡す"\n'
+                '\t\t},\n\t},\n}\n'
+            )
+            path.write_bytes(text.encode('cp932'))
+            references = load_quest_references(path)
+        self.assertEqual(set(references), {2})
+        self.assertEqual(references[2].title, '試験')
+        self.assertEqual(references[2].navigation, (('案内', 'test', 11, 22),))
+        self.assertEqual(references[2].item_ids, (1036,))
+        self.assertEqual(questinfo_draft('QTYPE_QUEST', '', 'countitem(1036) >= 1'),
+                         'questinfo QTYPE_QUEST, QMARK_NONE, "countitem(1036) >= 1";')
+        with self.assertRaises(ValueError):
+            questinfo_draft('QTYPE_QUEST; end;', '', '')
+
+    def test_questinfo_draft_preserves_first_match_order_and_marks_shadowed_rules(self):
+        fallback = ('QTYPE_NONE', '', '')
+        conditional = ('QTYPE_QUEST', 'QMARK_YELLOW', 'countitem(1036) >= 1')
+        code, shadowed = questinfo_rules_draft([fallback, conditional])
+        self.assertEqual(code.splitlines(), [questinfo_draft(*fallback), questinfo_draft(*conditional)])
+        self.assertEqual(shadowed, [2])
+        code, shadowed = questinfo_rules_draft([conditional, fallback])
+        self.assertEqual(code.splitlines(), [questinfo_draft(*conditional), questinfo_draft(*fallback)])
+        self.assertEqual(shadowed, [])
+
+    def test_questinfo_condition_allows_nested_functions_and_ignores_quoted_text(self):
+        condition = 'BaseLevel >= 99 && getvariableofnpc(\'flags[0], "npc(foo);") && CHECKQUEST(12)'
+        self.assertIn('getvariableofnpc', questinfo_draft('QTYPE_QUEST', '', condition))
+        for condition, reason in (
+            ('getitem(1036, 1)', 'getitem'),
+            ('countitem(1036] > 0', '括弧'),
+            ('getvariableofnpc(\'flag, "NPC)', '文字列'),
+            ('BaseLevel >= 99; end', '文区切り'),
+        ):
+            with self.subTest(condition=condition), self.assertRaisesRegex(ValueError, f'ルール 1.*{reason}'):
+                questinfo_rules_draft([('QTYPE_QUEST', '', condition)])
+
+    def test_questinfo_condition_checks_argument_count_without_splitting_strings_or_nested_calls(self):
+        condition = 'countitem(getvariableofnpc(getelementofarray(\'ids, 0, 1), "NPC, East")) >= 1'
+        self.assertIn('NPC, East', questinfo_draft('QTYPE_QUEST', '', condition))
+        for condition in ('checkquest()', 'countitem(1036, 2)', 'getvariableofnpc(\'flag, )',
+                          'getelementofarray(\'ids)', 'getelementofarray(\'ids, , 1)'):
+            with self.subTest(condition=condition), self.assertRaisesRegex(ValueError, 'ルール 1.*引数'):
+                questinfo_rules_draft([('QTYPE_QUEST', '', condition)])
+
     def _talk_then(self, events, *, actor=42, name='レイジー#ep20_end01'):
         world = WorldStore()
         store = DialogueStore(world=world)
@@ -172,6 +236,30 @@ class QuestInfoLinkTests(unittest.TestCase):
         self.assertFalse(rows[0]['linked'])
         self.assertTrue(rows[1]['linked'])
         self.assertEqual((rows[1]['state'], rows[1]['kind'], rows[1]['x'], rows[1]['y']), (0, 1, 1, 2))
+
+    def test_quest_flow_includes_later_counters_only_for_selected_lifetime(self):
+        item = self._talk_then([addition(100)])
+        added = item.resource_observations[0]
+        index = added['packet_index']
+
+        def counter(offset, flow_id=added['flow_id']):
+            return dict(added, kind='quest_count', packet_index=index + offset, flow_id=flow_id,
+                        fields=dict(layout='0AFE', objective_kind='indexed_objective_id', entries=[
+                            dict(quest_id=100, objective_id=55, objective_index=2,
+                                 current_count=offset, required_count=10),
+                            dict(quest_id=200, objective_id=66, objective_index=1,
+                                 current_count=offset, required_count=20),
+                        ]))
+
+        item.resource_observations.append(counter(1))
+        observations = [added, counter(1), counter(2, 'another-flow'), counter(3),
+                        dict(added, packet_index=index + 4), counter(5)]
+        rows = quest_flow_rows(item, quest_observations=observations)
+        self.assertEqual([(row['quest_packet_index'], row['quest_id']) for row in rows],
+                         [(index, 100), (index + 1, 100), (index + 1, 200), (index + 3, 100)])
+        self.assertEqual((rows[-1]['objective_kind'], rows[-1]['objective_index'],
+                          rows[-1]['current_count'], rows[-1]['required_count']),
+                         ('indexed_objective_id', 2, 3, 10))
 
 
 if __name__ == '__main__':

@@ -7,7 +7,8 @@ from dataclasses import asdict
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QPushButton,
                                QPlainTextEdit, QSplitter, QLabel, QFileDialog, QMessageBox,
-                               QTabWidget, QTableWidget, QTableWidgetItem, QAbstractItemView, QCheckBox, QMenu)
+                               QTabWidget, QTableWidget, QTableWidgetItem, QAbstractItemView, QCheckBox, QMenu,
+                               QApplication, QDialog, QDialogButtonBox, QLineEdit, QSpinBox)
 from reconstruction.auriga import AurigaRenderer
 from reconstruction.dialogue_review import build_review_queue
 from reconstruction.timing import build_timeline
@@ -86,6 +87,10 @@ class DialoguePanel(QWidget):
         super().__init__()
         self.store, self.show_source = store, show_source
         self.names=names if names is not None else empty_client_names()
+        self.quest_references = {}
+        self.quest_reference_path = None
+        self.questinfo_draft_store = store
+        self.questinfo_drafts = {}
         self.revision = -1
         self._refreshed_store = None
         self._json_state = None
@@ -177,19 +182,34 @@ class DialoguePanel(QWidget):
         quest_page = QWidget()
         quest_layout = QVBoxLayout(quest_page)
         quest_layout.addWidget(QLabel(
-            '会話中（close2判定中含む）の setquest／delquest の時系列。'
-            '直後の showevent がある行は OnQuestInfo 候補、無い行は「未関連」です。'))
-        self.quest_flow = QTableWidget(0, 8)
+            'クエスト追加・削除と目標更新の観測順。関連する showevent は追加・削除の行に表示します。'
+            '目標の数値は「現在 / 必要」です。'))
+        self.quest_flow = QTableWidget(0, 9)
         self.quest_flow.setHorizontalHeaderLabels([
-            '順', 'クエスト命令', 'QuestID', 'showevent', '対象NPC', '座標', 'close2後', 'Packet'])
+            '順', 'クエスト観測', 'QuestID', 'showevent', '対象NPC', '座標', 'close2後', 'Packet', '目標・進捗'])
         self.quest_flow.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.quest_flow.setSelectionMode(QAbstractItemView.SingleSelection)
         self.quest_flow.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.quest_flow.setColumnWidth(1, 100)
         self.quest_flow.setColumnWidth(3, 120)
         self.quest_flow.setColumnWidth(4, 180)
+        self.quest_flow.setColumnWidth(8, 240)
         self.quest_flow.itemDoubleClicked.connect(lambda _: self.jump_quest_link())
         quest_layout.addWidget(self.quest_flow)
+        quest_actions = QHBoxLayout()
+        load_reference = QPushButton('クエスト資料の Lua を開く…')
+        load_reference.clicked.connect(self.load_quest_reference)
+        quest_actions.addWidget(load_reference)
+        draft_rule = QPushButton('questinfo 条件の下書き…')
+        draft_rule.clicked.connect(self.edit_questinfo_draft)
+        quest_actions.addWidget(draft_rule)
+        quest_actions.addStretch()
+        quest_layout.addLayout(quest_actions)
+        self.quest_reference_view = QPlainTextEdit()
+        self.quest_reference_view.setReadOnly(True)
+        self.quest_reference_view.setMaximumHeight(130)
+        self.quest_flow.itemSelectionChanged.connect(self.show_quest_reference)
+        quest_layout.addWidget(self.quest_reference_view)
         details.addTab(quest_page, 'クエスト')
         self.event_trials = EventTrialPanel(store, show_source)
         review_page = QWidget()
@@ -539,6 +559,8 @@ class DialoguePanel(QWidget):
 
     def export_protected_paths(self):
         paths = list(self.store.source_refs.values())
+        if self.quest_reference_path:
+            paths.append(self.quest_reference_path)
         definitions = getattr(self.window(), 'path', None)
         if definitions is not None:
             paths.append(definitions.text())
@@ -624,13 +646,24 @@ class DialoguePanel(QWidget):
             conversations = [
                 Conversation(**row['conversation']) if isinstance(row['conversation'], dict)
                 else row['conversation'] for row in group['contributions']]
-            rows = quest_flow_rows(*conversations)
         else:
-            rows = quest_flow_rows(item)
+            conversations = [item]
+        rows = quest_flow_rows(*conversations, quest_observations=self.store.quest_observations)
         self.quest_flow.setRowCount(len(rows))
         for index, row in enumerate(rows):
-            command = 'setquest' if row.get('quest_kind') == 'quest_add' else 'delquest'
-            if row.get('linked'):
+            kind = row['quest_kind']
+            command = {'quest_add': 'setquest', 'quest_delete': 'delquest', 'quest_count': '目標更新'}[kind]
+            objective = ''
+            if kind == 'quest_count':
+                showevent, coords = '', ''
+                jump = row['quest_packet_index']
+                packets = f"Q={jump} / {row['layout']}"
+                label = 'MOB ID' if row['objective_kind'] == 'mob_class_id' else '目標ID'
+                objective = f"{label}={row['objective_id']}"
+                if 'objective_index' in row:
+                    objective += f" / Index={row['objective_index']}"
+                objective += f" / {row['current_count']} / {row['required_count']}"
+            elif row.get('linked'):
                 showevent = f"{row.get('state')}, {row.get('kind')}"
                 coords = f"{row.get('x')}, {row.get('y')}"
                 packets = f"Q={row.get('quest_packet_index')} / E={row.get('marker_packet_index')}"
@@ -648,12 +681,292 @@ class DialoguePanel(QWidget):
                 coords,
                 'はい' if row.get('after_close_reply') else '',
                 packets,
+                objective,
             ]
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(value)
                 cell.setData(Qt.UserRole, jump)
+                cell.setData(Qt.UserRole + 1, row['quest_id'])
                 cell.setToolTip(json.dumps(row, ensure_ascii=False, sort_keys=True))
                 self.quest_flow.setItem(index, column, cell)
+        self.show_quest_reference()
+
+    def load_quest_reference(self):
+        from reconstruction.quest_reference import load_quest_references
+        path, _ = QFileDialog.getOpenFileName(self, 'クエスト資料の Lua を開く', '', 'Lua (*.lua)')
+        if not path:
+            return
+        try:
+            self.quest_references = load_quest_references(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'クエスト資料を読めません', str(exc))
+            return
+        self.quest_reference_path = path
+        self.show_quest_reference()
+
+    def show_quest_reference(self):
+        if not self.quest_reference_path:
+            self.quest_reference_view.setPlainText('任意のローカル Lua 資料を開くと、選択中のクエストに対応する説明を表示します。')
+            return
+        cell = self.quest_flow.item(self.quest_flow.currentRow(), 0)
+        reference = self.quest_references.get(cell.data(Qt.UserRole + 1)) if cell else None
+        lines = [f'Lua 参照資料（{len(self.quest_references)}件）']
+        if reference is None:
+            lines.append('資料にあるクエストを選択すると、詳細を表示します。')
+        else:
+            lines.extend((reference.title, *reference.description))
+            lines.extend(f'案内 {name} / {map_name} ({x}, {y})'
+                         for name, map_name, x, y in reference.navigation)
+            if reference.item_ids:
+                lines.append('説明に登場するアイテムID ' + ', '.join(map(str, reference.item_ids)))
+        self.quest_reference_view.setPlainText('\n'.join(lines))
+
+    def edit_questinfo_draft(self):
+        from reconstruction.quest_reference import (
+            QUESTINFO_COMPARISON_OPERATORS, load_questinfo_draft, questinfo_comparison,
+            questinfo_draft_document, questinfo_rules_draft, quest_status_conditions,
+        )
+        if self.questinfo_draft_store is not self.store:
+            self.questinfo_drafts.clear()
+            self.questinfo_draft_store = self.store
+        conversation = self.selected()
+        draft_key = (conversation.capture_session, conversation.flow_id, conversation.id) if conversation else None
+        saved_rules = self.questinfo_drafts.get(draft_key, ())
+        dialog = QDialog(self)
+        dialog.setWindowTitle('questinfo 条件と登録順の下書き')
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel('上から順に登録し、最初に成立したルールを使います。条件式の空欄は常に成立します。'))
+        layout.addWidget(QLabel(
+            '条件式は Auriga 8d3d850e を基準に確認します。関数は checkquest / countitem / '
+            'getvariableofnpc / getelementofarray に対応します。'))
+        selected = self.quest_flow.currentRow()
+        selected_cell = self.quest_flow.item(selected, 0) if selected >= 0 else None
+        quest_id = selected_cell.data(Qt.UserRole + 1) if selected_cell else None
+        if selected_cell:
+            evidence = QPlainTextEdit()
+            evidence.setReadOnly(True)
+            evidence.setMaximumHeight(100)
+            cells = [self.quest_flow.item(selected, column) for column in (1, 2, 3, 7, 8)]
+            evidence.setPlainText('観測: ' + ' / '.join(cell.text() for cell in cells if cell and cell.text())
+                                  + '\n' + self.quest_reference_view.toPlainText())
+            layout.addWidget(evidence)
+        rules = QTableWidget(0, 3)
+        rules.setHorizontalHeaderLabels(['アイコン（QTYPE_）', '色（QMARK_）', '条件式'])
+        rules.horizontalHeader().setStretchLastSection(True)
+        rules.setColumnWidth(0, 155)
+        rules.setColumnWidth(1, 155)
+        rules.setSelectionBehavior(QAbstractItemView.SelectItems)
+        rules.setSelectionMode(QAbstractItemView.SingleSelection)
+        def set_rule_values(values):
+            was_blocked = rules.blockSignals(True)
+            rules.clearContents()
+            rules.setRowCount(max(1, len(values)))
+            for row, fields in enumerate(values):
+                for column, value in enumerate(fields):
+                    if value:
+                        rules.setItem(row, column, QTableWidgetItem(value))
+            rules.setCurrentCell(0, 0)
+            rules.blockSignals(was_blocked)
+
+        set_rule_values(saved_rules)
+        layout.addWidget(rules)
+
+        def add_condition(clause):
+            row = rules.currentRow()
+            if row < 0:
+                return
+            cell = rules.item(row, 2)
+            current = cell.text().strip() if cell else ''
+            combined = f'({current}) && ({clause})' if current else clause
+            rules.setItem(row, 2, QTableWidgetItem(combined))
+            rules.setCurrentCell(row, 2)
+
+        quest_conditions = quest_status_conditions(quest_id)
+        if quest_conditions:
+            quest_choices = QComboBox()
+            for label, clause in quest_conditions:
+                quest_choices.addItem(label, clause)
+            quest_insert = QPushButton('checkquest 条件を AND で追加')
+            quest_insert.clicked.connect(lambda: add_condition(quest_choices.currentData()))
+            quest_actions = QHBoxLayout()
+            quest_actions.addWidget(quest_choices, 1)
+            quest_actions.addWidget(quest_insert)
+            layout.addLayout(quest_actions)
+
+        reference = self.quest_references.get(quest_id)
+        item_ids = [item_id for item_id in reference.item_ids if 0 < item_id < 2 ** 31] if reference else []
+        if item_ids:
+            item_choices = QComboBox()
+            for item_id in item_ids:
+                item_choices.addItem(f'ID={item_id}', item_id)
+            quantity = QSpinBox()
+            quantity.setRange(1, 2 ** 31 - 1)
+            item_insert = QPushButton('countitem 条件を AND で追加')
+            item_insert.clicked.connect(lambda: add_condition(
+                f'countitem({item_choices.currentData()}) >= {quantity.value()}'))
+            item_actions = QHBoxLayout()
+            item_actions.addWidget(QLabel('資料のアイテム'))
+            item_actions.addWidget(item_choices, 1)
+            item_actions.addWidget(QLabel('必要数（手入力）'))
+            item_actions.addWidget(quantity)
+            item_actions.addWidget(item_insert)
+            layout.addLayout(item_actions)
+
+        comparison = QHBoxLayout()
+        variable = QLineEdit('BaseLevel')
+        variable.setPlaceholderText('数値変数名')
+        comparison.addWidget(QLabel('数値比較'))
+        comparison.addWidget(variable, 1)
+        operator = QComboBox()
+        operator.addItems(QUESTINFO_COMPARISON_OPERATORS)
+        comparison.addWidget(operator)
+        threshold = QLineEdit()
+        threshold.setPlaceholderText('比較値（整数）')
+        comparison.addWidget(threshold)
+        npc_name = QLineEdit()
+        npc_name.setPlaceholderText("NPC 名（'変数のみ）")
+        comparison.addWidget(npc_name, 1)
+        comparison_insert = QPushButton('比較条件を AND で追加')
+        comparison.addWidget(comparison_insert)
+        layout.addLayout(comparison)
+
+        actions = QHBoxLayout()
+        layout.addLayout(actions)
+        layout.addWidget(QLabel('既存の OnInit に貼り付けるコード'))
+        preview = QPlainTextEdit()
+        preview.setReadOnly(True)
+        layout.addWidget(preview)
+        copy_button = QPushButton('コードをコピー')
+        copy_button.clicked.connect(lambda: QApplication.clipboard().setText(preview.toPlainText()))
+        file_actions = QHBoxLayout()
+        layout.addLayout(file_actions)
+        file_actions.addWidget(copy_button)
+        status = QLabel()
+        status.setWordWrap(True)
+        layout.addWidget(status)
+
+        def add_comparison():
+            try:
+                value = int(threshold.text())
+            except ValueError:
+                status.setText('比較値を整数で入力してください。')
+                return
+            try:
+                clause = questinfo_comparison(variable.text(), operator.currentText(),
+                                              value, npc_name.text())
+            except ValueError as exc:
+                status.setText(str(exc))
+                return
+            add_condition(clause)
+
+        comparison_insert.clicked.connect(add_comparison)
+
+        def rule_values():
+            values = []
+            for row in range(rules.rowCount()):
+                cells = [rules.item(row, column) for column in range(3)]
+                values.append(tuple(cell.text() if cell else '' for cell in cells))
+            return tuple(values)
+
+        def update():
+            try:
+                code, shadowed = questinfo_rules_draft(rule_values())
+                preview.setPlainText(code)
+                copy_button.setEnabled(bool(code))
+                numbers = ', '.join(map(str, shadowed))
+                status.setText(f'ルール {numbers} は上の無条件ルールより後にあるため成立判定されません。'
+                               if shadowed else '')
+            except ValueError as exc:
+                preview.clear()
+                copy_button.setEnabled(False)
+                status.setText(str(exc))
+
+        def save_draft():
+            path, _ = QFileDialog.getSaveFileName(dialog, 'questinfo 下書きを保存',
+                                                 'questinfo-draft.json', 'JSON (*.json)')
+            if path:
+                try:
+                    document = questinfo_draft_document(rule_values())
+                    save_observations(path, document, self.export_protected_paths())
+                except (OSError, ValueError) as exc:
+                    QMessageBox.warning(dialog, '下書きを保存できません', str(exc))
+
+        def open_draft():
+            path, _ = QFileDialog.getOpenFileName(dialog, 'questinfo 下書きを開く', '', 'JSON (*.json)')
+            if not path:
+                return
+            try:
+                values = load_questinfo_draft(path)
+            except (OSError, ValueError, RecursionError) as exc:
+                QMessageBox.warning(dialog, '下書きを開けません', str(exc))
+                return
+            current = rule_values()
+            if values == current:
+                return
+            if any(any(row) for row in current):
+                answer = QMessageBox.question(
+                    dialog, '下書きの置き換え', '現在のルールをファイルの内容で置き換えますか？',
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if answer != QMessageBox.Yes:
+                    return
+            set_rule_values(values)
+            update()
+
+        for label, callback in (('下書き JSON を保存…', save_draft), ('下書き JSON を開く…', open_draft)):
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            file_actions.addWidget(button)
+        file_actions.addStretch()
+
+        def add_rule():
+            row = rules.rowCount()
+            rules.insertRow(row)
+            rules.setCurrentCell(row, 0)
+            update()
+
+        def remove_rule():
+            if rules.currentRow() >= 0:
+                rules.removeRow(rules.currentRow())
+                update()
+
+        def move_rule(offset):
+            row, column = rules.currentRow(), rules.currentColumn()
+            target = row + offset
+            if row < 0 or not 0 <= target < rules.rowCount():
+                return
+            rules.blockSignals(True)
+            for index in range(3):
+                before = rules.takeItem(row, index)
+                after = rules.takeItem(target, index)
+                if after is not None:
+                    rules.setItem(row, index, after)
+                if before is not None:
+                    rules.setItem(target, index, before)
+            rules.setCurrentCell(target, column)
+            rules.blockSignals(False)
+            update()
+
+        for label, callback in (
+            ('追加', add_rule), ('削除', remove_rule),
+            ('上へ', lambda: move_rule(-1)), ('下へ', lambda: move_rule(1)),
+        ):
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            actions.addWidget(button)
+        actions.addStretch()
+        rules.itemChanged.connect(update)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        update()
+        dialog.resize(740, 500)
+        dialog.exec()
+        values = rule_values()
+        if any(any(row) for row in values):
+            self.questinfo_drafts[draft_key] = values
+        else:
+            self.questinfo_drafts.pop(draft_key, None)
+        dialog.deleteLater()
 
     def jump_quest_link(self):
         row = self.quest_flow.currentRow()
