@@ -107,29 +107,44 @@ def _conversation_resources(conversation):
             getattr(conversation, 'quest_info_links', None) or ())
 
 
-def quest_flow_rows(*conversations):
-    """Chronological setquest/delquest rows with optional linked showevent fields.
-
-    Includes unassociated quest add/delete so the Quest tab can show the full
-    observed quest flow, not only OnQuestInfo-ready pairs.
-    """
+def quest_flow_rows(*conversations, quest_observations=()):
+    """Quest transitions and counter evidence in capture order."""
     rows = []
     seen = set()
+    selected_adds = set()
+
+    def append_count(resource, scope, entries):
+        fields = resource['fields']
+        index = resource['packet_index']
+        for entry in entries:
+            key = (*scope, index, 'quest_count', entry['quest_id'],
+                   entry['objective_id'], entry.get('objective_index'))
+            if key not in seen:
+                seen.add(key)
+                rows.append(dict(quest_kind='quest_count', quest_packet_index=index,
+                                 quest_timestamp=resource.get('timestamp'), layout=fields['layout'],
+                                 objective_kind=fields['objective_kind'], **entry))
     for conversation in conversations:
         resources, links = _conversation_resources(conversation)
         by_quest = {link.get('quest_packet_index'): link for link in links
                     if type(link.get('quest_packet_index')) is int}
         for resource in resources:
+            scope = (resource.get('capture_session'), resource.get('flow_id'))
+            if resource.get('kind') == 'quest_count':
+                append_count(resource, scope, resource['fields']['entries'])
+                continue
             if resource.get('kind') not in ('quest_add', 'quest_delete'):
                 continue
             packet_index = resource.get('packet_index')
             quest_id = resource.get('fields', {}).get('quest_id')
             if type(packet_index) is not int or type(quest_id) is not int:
                 continue
-            key = (packet_index, quest_id, resource['kind'])
+            key = (*scope, packet_index, quest_id, resource['kind'])
             if key in seen:
                 continue
             seen.add(key)
+            if resource['kind'] == 'quest_add':
+                selected_adds.add((*scope, quest_id, packet_index))
             link = by_quest.get(packet_index)
             row = dict(
                 quest_kind=resource['kind'],
@@ -149,11 +164,20 @@ def quest_flow_rows(*conversations):
                     marker_timestamp=link.get('marker_timestamp'),
                 )
             rows.append(row)
-    rows.sort(key=lambda row: (
-        row.get('quest_timestamp') is None, row.get('quest_timestamp') or 0,
-        row.get('quest_packet_index') or 0,
-        row.get('marker_timestamp') is None, row.get('marker_timestamp') or 0,
-        row.get('marker_packet_index') or 0))
+    if selected_adds:
+        active = set()
+        for resource in quest_observations:
+            scope = (resource.get('capture_session'), resource.get('flow_id'))
+            kind, fields = resource['kind'], resource['fields']
+            if kind in ('quest_add', 'quest_delete'):
+                quest = (*scope, fields['quest_id'])
+                active.discard(quest)
+                if kind == 'quest_add' and (*quest, resource['packet_index']) in selected_adds:
+                    active.add(quest)
+            elif kind == 'quest_count':
+                entries = [entry for entry in fields['entries'] if (*scope, entry['quest_id']) in active]
+                append_count(resource, scope, entries)
+    rows.sort(key=lambda row: row['quest_packet_index'])
     return rows
 
 

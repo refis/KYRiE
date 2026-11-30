@@ -813,7 +813,121 @@ class RestorationGuiTests(WindowTestCase):
         self.assertIn('クエスト目標更新', w.dialogue_panel.code.toPlainText())
         labels = [w.dialogue_panel.timeline.item(i, 4).text() for i in range(w.dialogue_panel.timeline.rowCount())]
         self.assertIn('クエスト目標数観測', labels)
+        quest_flow = w.dialogue_panel.quest_flow
+        self.assertEqual(quest_flow.item(0, 1).text(), '目標更新')
+        self.assertIn('目標ID=', quest_flow.item(0, 8).text())
+        self.assertIn('Index=', quest_flow.item(0, 8).text())
+        entry = w.dialogues.sessions[0].resource_observations[0]['fields']['entries'][0]
+        reference = Path(self.log_folder.name) / 'quests.lua'
+        reference.write_text(
+            'QuestInfoList = {\n'
+            f'\t[{entry["quest_id"]}] = {{\n\t\tTitle = "参照用クエスト",\n\t}},\n'
+            '}\n', encoding='utf-8')
+        with patch('gui.dialogues.QFileDialog.getOpenFileName', return_value=(str(reference), '')):
+            w.dialogue_panel.load_quest_reference()
+        quest_flow.selectRow(0)
+        self.assertIn('参照用クエスト', w.dialogue_panel.quest_reference_view.toPlainText())
         self.assertNotIn('\nif ', w.dialogue_panel.code.toPlainText())
+
+    def test_questinfo_draft_reorders_rules_and_updates_the_preview(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import (QComboBox, QDialog, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
+                                       QSpinBox, QTableWidget, QTableWidgetItem)
+        from reconstruction.quest_reference import QuestReference
+
+        panel = self.window.dialogue_panel
+        panel.quest_references[18373] = QuestReference('例', (), (), (1036,))
+        panel.quest_flow.setRowCount(1)
+        quest = QTableWidgetItem('1')
+        quest.setData(Qt.UserRole + 1, 18373)
+        panel.quest_flow.setItem(0, 0, quest)
+        panel.quest_flow.selectRow(0)
+
+        def exercise(dialog):
+            rules = dialog.findChild(QTableWidget)
+            preview = dialog.findChildren(QPlainTextEdit)[-1]
+            buttons = {button.text(): button for button in dialog.findChildren(QPushButton)}
+            rules.setItem(0, 0, QTableWidgetItem('QTYPE_NONE'))
+            buttons['追加'].click()
+            rules.setItem(1, 0, QTableWidgetItem('QTYPE_QUEST'))
+            dialog.findChildren(QComboBox)[0].setCurrentIndex(2)
+            buttons['checkquest 条件を AND で追加'].click()
+            dialog.findChild(QSpinBox).setValue(3)
+            buttons['countitem 条件を AND で追加'].click()
+            self.assertEqual(rules.item(1, 2).text(),
+                             '((checkquest(18373) & 0x04) != 0) && (countitem(1036) >= 3)')
+            buttons['比較条件を AND で追加'].click()
+            self.assertTrue(any('比較値を整数で' in label.text() for label in dialog.findChildren(QLabel)))
+            threshold = next(field for field in dialog.findChildren(QLineEdit)
+                             if field.placeholderText() == '比較値（整数）')
+            threshold.setText('99')
+            buttons['比較条件を AND で追加'].click()
+            self.assertTrue(rules.item(1, 2).text().endswith('&& (BaseLevel >= 99)'))
+            self.assertTrue(any('ルール 2' in label.text() for label in dialog.findChildren(QLabel)))
+            self.assertTrue(preview.toPlainText().startswith('questinfo QTYPE_NONE;'))
+            buttons['上へ'].click()
+            self.assertTrue(preview.toPlainText().startswith('questinfo QTYPE_QUEST, QMARK_NONE,'))
+            self.assertFalse(any('ルール 2' in label.text() for label in dialog.findChildren(QLabel)))
+
+        with patch.object(QDialog, 'exec', new=exercise):
+            panel.edit_questinfo_draft()
+
+    def test_questinfo_drafts_are_restored_per_conversation(self):
+        from types import SimpleNamespace
+        from PySide6.QtWidgets import QDialog, QPushButton, QTableWidget, QTableWidgetItem
+
+        panel = self.window.dialogue_panel
+        first = SimpleNamespace(capture_session=1, flow_id='flow', id=1)
+        second = SimpleNamespace(capture_session=1, flow_id='flow', id=2)
+
+        def edit(dialog):
+            rules = dialog.findChild(QTableWidget)
+            rules.setItem(0, 0, QTableWidgetItem('QTYPE_QUEST'))
+            rules.setItem(0, 2, QTableWidgetItem('checkquest('))
+            button = next(widget for widget in dialog.findChildren(QPushButton)
+                          if widget.text() == 'コードをコピー')
+            self.assertFalse(button.isEnabled())
+
+        def verify(dialog):
+            rules = dialog.findChild(QTableWidget)
+            self.assertEqual(rules.item(0, 0).text(), 'QTYPE_QUEST')
+            self.assertEqual(rules.item(0, 2).text(), 'checkquest(')
+
+        def verify_empty(dialog):
+            rules = dialog.findChild(QTableWidget)
+            self.assertIsNone(rules.item(0, 0))
+            self.assertIsNone(rules.item(0, 2))
+
+        for conversation, operation in ((first, edit), (second, verify_empty), (first, verify)):
+            with patch.object(panel, 'selected', return_value=conversation), patch.object(QDialog, 'exec', new=operation):
+                panel.edit_questinfo_draft()
+
+    def test_questinfo_draft_json_roundtrip_and_replacement_confirmation(self):
+        from PySide6.QtWidgets import QDialog, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem
+
+        panel = self.window.dialogue_panel
+        path = Path(self.log_folder.name) / 'questinfo-draft.json'
+
+        def exercise(dialog):
+            rules = dialog.findChild(QTableWidget)
+            buttons = {widget.text(): widget for widget in dialog.findChildren(QPushButton)}
+            rules.setItem(0, 0, QTableWidgetItem('QTYPE_QUEST'))
+            rules.setItem(0, 2, QTableWidgetItem('checkquest('))
+            with patch('gui.dialogues.QFileDialog.getSaveFileName', return_value=(str(path), '')):
+                buttons['下書き JSON を保存…'].click()
+            self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['rules'],
+                             [['QTYPE_QUEST', '', 'checkquest(']])
+            rules.setItem(0, 2, QTableWidgetItem('BaseLevel >= 99'))
+            with patch('gui.dialogues.QFileDialog.getOpenFileName', return_value=(str(path), '')), \
+                 patch('gui.dialogues.QMessageBox.question', side_effect=[QMessageBox.No, QMessageBox.Yes]):
+                buttons['下書き JSON を開く…'].click()
+                self.assertEqual(rules.item(0, 2).text(), 'BaseLevel >= 99')
+                buttons['下書き JSON を開く…'].click()
+            self.assertEqual(rules.item(0, 2).text(), 'checkquest(')
+            self.assertFalse(buttons['コードをコピー'].isEnabled())
+
+        with patch.object(QDialog, 'exec', new=exercise):
+            panel.edit_questinfo_draft()
 
     def test_quest_notifications_appear_in_global_and_dialogue_evidence_as_observation_comments(self):
         from tests.unit.test_quest_observations import addition
