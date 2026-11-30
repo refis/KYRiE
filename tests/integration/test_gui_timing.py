@@ -389,6 +389,22 @@ class TimingComparisonGuiTests(WindowTestCase):
         self.assertIn('delmisceffect 9;', editor.preview.toPlainText())
         editor.close()
 
+    def test_timer_editor_uses_its_window_target(self):
+        from tests.support.event_trials import repeated_report
+        from gui.event_timer_editor import EventTimerEditor
+        from reconstruction.emulator_profiles import using_target
+
+        with patch.object(self.window, 'emulator_target', return_value='rathena'):
+            editor = EventTimerEditor(repeated_report('effect'), 0, self.window.dialogue_panel.event_trials)
+        try:
+            editor.times[0].setText('100')
+            editor.times[1].setText('1100')
+            editor.confirmed.setChecked(True)
+            with using_target('auriga'):
+                self.assertIn('specialeffect ', editor.document()['auriga'])
+        finally:
+            editor.close()
+
     def test_timer_editor_opens_extended_kinds_without_value_field(self):
         """GUI smoke: editor construction for kinds that lack fields['value']. Labels/export stay unit-tested."""
         from tests.support.event_trials import repeated_report

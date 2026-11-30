@@ -1324,6 +1324,21 @@ class RestorationGuiTests(WindowTestCase):
                         self.assertEqual(replace.call_count, int(protection == 'replacement'))
                     self.assertEqual(target.read_bytes(), before)
 
+    def test_shop_candidate_uses_the_owner_windows_target(self):
+        from gui.shops import ShopExportDialog
+        from reconstruction.emulator_profiles import using_target
+        from tests.unit.test_shop_export import observe_shop
+
+        record, conversation = observe_shop(True)
+        with patch.object(self.window, 'emulator_target', return_value='rathena'):
+            dialog = ShopExportDialog(record, conversation, self.window.shop_panel,
+                                      identity={'character_name': 'before shop'})
+        dialog.confirm_ids.setChecked(True)
+        with using_target('auriga'):
+            dialog.generate()
+        self.assertIn('strcharinfo(0)', dialog.result_text)
+        self.assertNotIn('getstrcharinfo(', dialog.result_text)
+
     def test_shop_exports_freeze_observations_and_confirmed_candidate_during_dialogs(self):
         from tests.unit.test_shop_export import observe_shop
         w, panel = self.window, self.window.shop_panel

@@ -329,6 +329,8 @@ def build_timer_candidate(report, trial_index, times_ms, *, confirmed=False, pro
     npc = report['npc_identity']
     protection = _protection_identity(identity)
     profile = _timer_profile(profile)
+    from reconstruction.emulator_profiles import target as active_target, target_for_path
+    emulator = target_for_path(profile) or active_target()
     templates = json.loads(Path(profile).read_text(encoding='utf-8'))
     if isinstance(templates, dict):
         defaults = json.loads(DEFAULT_PROFILE.read_text(encoding='utf-8'))
@@ -360,10 +362,12 @@ def build_timer_candidate(report, trial_index, times_ms, *, confirmed=False, pro
         if key in ('entry_end', 'label_end') and not re.fullmatch(r'end[ \t]*;', text):
             raise ValueError('タイマー候補の終端はend命令にしてください。')
         if key in ('emotion', 'effect', 'effect_remove') and not comment_only:
-            command = {'emotion': 'emotion', 'effect': 'misceffect', 'effect_remove': 'delmisceffect'}[key]
+            command = {'emotion': 'emotion', 'effect': 'specialeffect' if emulator == 'rathena' else 'misceffect',
+                       'effect_remove': 'delmisceffect'}[key]
             if not re.fullmatch(command + r'[ \t]+' + str(values['value']) + r'[ \t]*;', text):
                 raise ValueError('演出書式の命令・IDが観測内容と一致しません。')
-        if key == 'unittalk' and not comment_only and text != 'unittalk '+values['text']+';':
+        talk = 'npctalk' if emulator == 'rathena' else 'unittalk'
+        if key == 'unittalk' and not comment_only and text != talk + ' ' + values['text'] + ';':
             raise ValueError('ユニット発言書式の命令・本文が観測内容と一致しません。')
         if key == 'overhead' and not comment_only and text != 'showmessage '+values['text']+';':
             raise ValueError('頭上メッセージ書式の命令・本文が観測内容と一致しません。')
@@ -449,7 +453,8 @@ def build_timer_candidate(report, trial_index, times_ms, *, confirmed=False, pro
             target = json.dumps(base_npc_name(npc['name'], npc.get('map_name')),
                                 ensure_ascii=False)
             if '@' in (npc.get('map_name') or ''):
-                target = 'getmdnpcname(' + target + ')'
+                function = 'instance_npcname' if emulator == 'rathena' else 'getmdnpcname'
+                target = f'{function}({target})'
             emit('classchange', True, target=target, class_id=row['fields']['class_id'])
         elif row['kind'] == 'visibility_action':
             if row['fields'].get('target') is not None:

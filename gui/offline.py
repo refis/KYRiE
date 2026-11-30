@@ -1,7 +1,10 @@
 """Isolated, bounded offline replay. Worker stages packets; only Qt owns widgets."""
 import hashlib
 import json
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+import re
 
 from PySide6.QtCore import QThread, QTimer, Signal, Qt
 from PySide6.QtWidgets import QProgressDialog, QFileDialog, QMessageBox, QInputDialog
@@ -18,6 +21,47 @@ from reconstruction.emulator_profiles import target_for_path
 
 class ReplayLimitError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class ReplayHttp:
+    fields: dict
+
+    @classmethod
+    def from_row(cls, row):
+        from capture.protocol_probe import RATHENA_POST_ROUTES
+
+        direction, version, start = (row.get(key) for key in ('direction', 'version', 'start'))
+        timestamp = row.get('timestamp')
+        if (direction not in ('SEND', 'RECV') or version not in ('HTTP/1.0', 'HTTP/1.1', 'HTTP/2.0')
+                or not isinstance(start, str)
+                or not re.fullmatch(r'GET|POST|HEAD|PUT|DELETE|OPTIONS|PATCH|CONNECT|TRACE|preface|[0-9]{3}', start)
+                or type(timestamp) not in (int, float)):
+            return None
+        try:
+            datetime.fromtimestamp(timestamp)
+        except (ValueError, OSError, OverflowError):
+            return None
+        route = row.get('rathena_route')
+        if not isinstance(route, str) or route.encode('ascii', 'ignore') not in RATHENA_POST_ROUTES or not route.isascii():
+            route = None
+        fields = dict(direction=direction, version=version, start=start, timestamp=timestamp, rathena_route=route)
+        if row['kind'] == 'http_body':
+            for key in ('json_keys', 'form_fields'):
+                values = row.get(key)
+                fields[key] = [value for value in values[:128] if isinstance(value, str)
+                               and re.fullmatch(r'[A-Za-z0-9_.\[\]-]{1,400}', value)] if isinstance(values, list) else []
+            reason = row.get('body_skip_reason')
+            if isinstance(reason, str) and re.fullmatch(r'[a-z_]{1,64}', reason):
+                fields['body_skip_reason'] = reason
+            for key in ('response_type', 'data_count', 'total_page'):
+                value = row.get(key)
+                if type(value) is int and -(2 ** 31) <= value < 2 ** 31:
+                    fields[key] = value
+            state = row.get('data_state')
+            if state in ('missing', 'null', 'object', 'scalar') or (state == 'array' and 'data_count' in fields):
+                fields['data_state'] = state
+        return cls(fields)
 
 
 def replay_budget_from_owner(owner):
@@ -57,6 +101,16 @@ class ReplayWorker(QThread):
                 raise ReplayLimitError()
             events.append(event)
             byte_count += len(event.raw)
+        def collect_http(row):
+            nonlocal byte_count
+            event = ReplayHttp.from_row(row)
+            if event is None:
+                return
+            size = len(json.dumps(event.fields, ensure_ascii=True))
+            if len(events) >= self.max_packets or byte_count + size > self.max_packet_bytes:
+                raise ReplayLimitError()
+            events.append(event)
+            byte_count += size
         def progress(line):
             if line > 200000:
                 raise ReplayLimitError()
@@ -68,6 +122,7 @@ class ReplayWorker(QThread):
             if self.project:
                 verify_project(self.project, self.is_cancelled)
             report = replay(self.path, self.definitions, collect,
+                            on_http=collect_http,
                             is_cancelled=self.is_cancelled, on_progress=progress,
                             max_line_chars=2 * 1024 * 1024, max_input_chars=128 * 1024 * 1024)
             if self.is_cancelled():
@@ -79,6 +134,7 @@ class ReplayWorker(QThread):
             text = ''.join(f'{pid:04X} {size}\n' for pid, size in sorted(self.definitions.items()))
             report['definitions_sha256'] = hashlib.sha256(text.encode('utf-8')).hexdigest()
             report['source_sha256'] = source_hash
+            report['staged_bytes'] = byte_count
             self.loaded.emit((events, report))
         except ReplayCancelled:
             return
@@ -135,7 +191,7 @@ class MultiReplayWorker(ReplayWorker):
                     raise ValueError('Input changed during replay')
                 seen[identity[0]] = identity[1]
                 events.extend((session, packet) for packet in packets)
-                byte_count += sum(len(packet.raw) for packet in packets)
+                byte_count += report['staged_bytes']
                 reports.append(dict(report, capture_session=session,
                                     definitions_path=str(Path(definitions_path).resolve())))
             if self.is_cancelled():
@@ -252,7 +308,11 @@ class OfflineWindow(MainWindow):
                     self.capture_session = session
                     self.presenter.reset()
                     self.send_presenter.reset()
-                self.add_packet(event if self.multiple else (1, event))
+                payload = event[1] if self.multiple else event
+                if isinstance(payload, ReplayHttp):
+                    self.add_http_start(session, payload.fields)
+                else:
+                    self.add_packet((session, payload))
                 if self.database_failed:
                     self.apply_timer.stop()
                     self.progress.hide()

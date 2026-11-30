@@ -16,6 +16,32 @@ from tools.analyze_dialogues import analyze
 
 
 class OfflineReplayTests(WindowTestCase):
+    def test_saved_http_summaries_are_restored_in_observation_order(self):
+        path, _ = self.recording()
+        rows = path.read_text(encoding='utf-8').splitlines()
+        index = next(index for index, line in reversed(list(enumerate(rows)))
+                     if json.loads(line)['kind'] == 'tcp_segment')
+        fields = dict(direction='RECV', version='HTTP/1.1', start='200', timestamp=2.5,
+                      rathena_route='/charconfig/load')
+        rows[index:index] = [json.dumps(dict(fields, kind='http_start')),
+                             json.dumps(dict(fields, kind='http_body', form_fields=[],
+                                             json_keys=['Type', 'data.EmotionHotkey'], response_type=1,
+                                             data_state='object', data_hex='DO_NOT_DISPLAY'))]
+        path.write_text('\n'.join(rows) + '\n', encoding='utf-8')
+        with patch('gui.main_window.QFileDialog.getOpenFileName', return_value=(str(path), '')):
+            self.window.open_recording()
+        child = self.window.offline_windows[-1]
+        try:
+            self.wait_until(lambda: child.save_project_action.isEnabled())
+            self.assertEqual(len(child.http_observations), 2)
+            text = child.display_log.toPlainText()
+            self.assertIn('data.EmotionHotkey', text)
+            self.assertIn('Type=1', text)
+            self.assertNotIn('DO_NOT_DISPLAY', text)
+            self.assertLess(text.index('data.EmotionHotkey'), text.index('mes "hello";'))
+        finally:
+            child.close()
+
     def test_owner_settings_raise_gui_replay_packet_budget(self):
         self.assertEqual(replay_budget_from_owner(self.window)[0], 20000)
         self.window.offline_max_packets.setValue(30000)
