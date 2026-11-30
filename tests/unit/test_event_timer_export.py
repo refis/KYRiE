@@ -375,6 +375,14 @@ class EventTimerExportTests(unittest.TestCase):
         oversized['trials'][0]['events'][1]['observation']['fields'] = {'class_id': 70000, 'kind': 1}
         with self.assertRaises(ValueError):
             build_timer_candidate(oversized, 0, [100, 1100], confirmed=True)
+        report['npc_identity']['map_name'] = '1@toy.gat'
+        for trial in report['trials']:
+            trial['anchor']['npc']['map_name'] = '1@toy.gat'
+            for event in trial['events']:
+                event['observation']['npc']['map_name'] = '1@toy.gat'
+        rathena = build_timer_candidate(report, 0, [100, 1100], confirmed=True,
+                                        profile=Path('config/rathena/event_timers.json'))['auriga']
+        self.assertIn('setnpcdisplay(instance_npcname("NPC"),1002);', rathena)
 
     def test_visibility_action_timer_allows_cloak_anywhere_and_hide_on_instance_only(self):
         from pathlib import Path

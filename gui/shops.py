@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCombo
 from gui.qt_messages import warning as warn
 from gui.report_export import export_busy, export_report
 from reconstruction.shop_export import ShopRenderer
+from reconstruction.emulator_profiles import target, using_target
 from storage.observation_export import save_observation_text
 from reconstruction.npc_initial_state import visibility_state
 
@@ -24,6 +25,7 @@ class ShopExportDialog(QDialog):
         self.names = names if names is not None else empty_client_names()
         self.identity = dict(identity or {})
         self.indent = indent
+        self.emulator = getattr(parent.window() if parent else None, 'emulator_target', target)()
         self.setWindowTitle('通常ショップのAuriga編集用候補')
         self.resize(650, 250)
         form = QFormLayout(self)
@@ -61,11 +63,12 @@ class ShopExportDialog(QDialog):
 
     def generate(self):
         try:
-            self.result_text = ShopRenderer(
-                client_names=self.names, identity=self.identity, indent=self.indent).render(
-                self.record, self.mode.currentData(),
-                item_ids_confirmed=self.confirm_ids.isChecked(), map_name=self.map_name.text().strip() or None,
-                conversation=self.conversation)
+            with using_target(self.emulator):
+                self.result_text = ShopRenderer(
+                    client_names=self.names, identity=self.identity, indent=self.indent).render(
+                    self.record, self.mode.currentData(),
+                    item_ids_confirmed=self.confirm_ids.isChecked(), map_name=self.map_name.text().strip() or None,
+                    conversation=self.conversation)
             self.accept()
         except (ValueError, OSError) as exc:
             warn(self, 'ショップ候補を生成できません', str(exc))

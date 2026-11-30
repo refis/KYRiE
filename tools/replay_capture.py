@@ -14,7 +14,7 @@ class ReplayCancelled(Exception):
     """Cooperative cancellation; no partial result is published by GUI callers."""
 
 
-def replay(path, definitions, on_packet=None, *, is_cancelled=None, on_progress=None,
+def replay(path, definitions, on_packet=None, *, on_http=None, is_cancelled=None, on_progress=None,
            max_line_chars=None, max_input_chars=None, analyze_http=False):
     framers, failed, boundaries = {}, set(), {}
     counts = Counter()
@@ -74,6 +74,8 @@ def replay(path, definitions, on_packet=None, *, is_cancelled=None, on_progress=
             if not isinstance(row, dict):
                 raise ValueError(f'Invalid JSONL record at line {lineno}')
             kind = row.get('kind')
+            if on_http is not None and kind in ('http_start', 'http_body'):
+                on_http(row)
             if analyze_http and kind == 'http_start':
                 key = tuple(row.get(field) for field in ('direction', 'version', 'start'))
                 if all(isinstance(value, str) for value in key):

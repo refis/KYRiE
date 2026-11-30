@@ -8,11 +8,12 @@ import tempfile
 from storage.observation_export import validate_export_destination
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTableWidget,
-    QTableWidgetItem, QLineEdit, QCheckBox, QPushButton, QPlainTextEdit, QFileDialog, QMessageBox)
+    QTableWidgetItem, QLineEdit, QCheckBox, QPushButton, QPlainTextEdit, QFileDialog, QMessageBox, QWidget)
 from reconstruction.event_timer_export import (build_timer_candidate, DEFAULT_PROFILE, load_timer_candidate,
                                                 render_timer_text, MAX_CONFIGURED_BYTES, validate_timer_trial)
 from gui.event_trials import timer_event_label
 from gui.qt_messages import warning as warn
+from reconstruction.emulator_profiles import profile, target as active_target, using_target
 
 
 class EventTimerEditor(QDialog):
@@ -25,6 +26,7 @@ class EventTimerEditor(QDialog):
         self.is_current = is_current
         self.protection_identity = dict(identity or {})
         self.script_indent = indent
+        self.emulator = getattr(QWidget.window(parent) if parent else None, 'emulator_target', active_target)()
         self.setWindowTitle('NPCタイマー候補の手動採用')
         self.resize(820, 750)
         layout = QVBoxLayout(self)
@@ -89,7 +91,8 @@ class EventTimerEditor(QDialog):
             return
         try:
             self.check_current()
-            document = load_timer_candidate(path, self.report, self.trial_index)
+            with using_target(self.emulator):
+                document = load_timer_candidate(path, self.report, self.trial_index)
             self.check_current()
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, 'タイマー設定を読み込めません', str(exc))
@@ -110,9 +113,10 @@ class EventTimerEditor(QDialog):
             if not re.fullmatch(r'[0-9]{1,10}', field.text()):
                 raise ValueError('全時刻を整数で明示してください。')
             values.append(int(field.text()))
-        return build_timer_candidate(
-            self.report, self.trial_index, values, confirmed=self.confirmed.isChecked(),
-            identity=self.protection_identity, indent=self.script_indent)
+        with using_target(self.emulator):
+            return build_timer_candidate(
+                self.report, self.trial_index, values, confirmed=self.confirmed.isChecked(),
+                identity=self.protection_identity, indent=self.script_indent)
 
     def generate(self):
         try:
@@ -125,8 +129,9 @@ class EventTimerEditor(QDialog):
         temporary = None
         try:
             document = self.document()
-            text = (render_timer_text(document, self.report, self.trial_index) if as_text else
-                    json.dumps(document, ensure_ascii=False, indent=2) + '\n')
+            with using_target(self.emulator):
+                text = (render_timer_text(document, self.report, self.trial_index) if as_text else
+                        json.dumps(document, ensure_ascii=False, indent=2) + '\n')
             if len(text.encode('utf-8')) > MAX_CONFIGURED_BYTES:
                 raise ValueError('候補の保存内容が32MiBを超えています。')
             path, _ = QFileDialog.getSaveFileName(self, '手動採用したタイマー候補を保存',
@@ -138,6 +143,7 @@ class EventTimerEditor(QDialog):
             destination = Path(path).resolve()
             protected = {Path(ref).resolve() for ref in self.report['source_sessions'].values() if ref}
             protected.add(DEFAULT_PROFILE.resolve())
+            protected.add(profile('event_timers.json', self.emulator).resolve())
             if destination in protected:
                 raise ValueError('元ログ・生成書式へ上書きできません。')
             validate_export_destination(destination, protected)
