@@ -1,2 +1,2 @@
-__version__ = "0.0.12"
-SNAPSHOT_DATE = "2026-11-23"
+__version__ = "0.1.0"
+SNAPSHOT_DATE = "2026-12-01"
