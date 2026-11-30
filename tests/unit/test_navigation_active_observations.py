@@ -1,5 +1,6 @@
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 import struct
 import unittest
 
@@ -21,6 +22,21 @@ def navigation_active(nav_type=0, set_type=0x65, hide=1, map_name=b'ygg_edge', x
 
 
 class NavigationActiveObservationTests(unittest.TestCase):
+    def test_rathena_navigation_requires_wire_values_reproducible_by_its_command(self):
+        store = DialogueStore()
+        for event in (
+            packet(0x90, struct.pack('<IB', 42, 1), 'SEND'),
+            packet(0xb4, struct.pack('<I', 42) + b'hello\0'),
+            navigation_active(nav_type=3, set_type=2, x=0, y=0, spr=40000 - 65536),
+            navigation_active(nav_type=0, set_type=2, x=10, y=20, spr=1002),
+        ):
+            store.apply(event)
+        path = Path(__file__).resolve().parents[2] / 'config' / 'rathena' / 'dialogue.json'
+        code = AurigaRenderer(path).render(store.sessions[0])
+        self.assertIn('navigateto "ygg_edge",0,0,2,1,40000;', code)
+        self.assertIn('// rAthena ナビ観測:', code)
+        self.assertNotIn('navigateto "ygg_edge",10,20,2,1,1002;', code)
+
     def test_navigation_links_to_dialogue_action_and_emits_navigateto(self):
         store = DialogueStore()
         events = [navigation_active(),

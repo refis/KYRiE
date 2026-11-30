@@ -13,6 +13,7 @@ from storage.project import fingerprint, verify_project, save_project, save_mult
 from storage.user_settings import offline_replay_budget
 from parser.definitions import load_lengths
 from reconstruction.emulator_profiles import profile as generation_profile
+from reconstruction.emulator_profiles import target_for_path
 
 
 class ReplayLimitError(ValueError):
@@ -155,6 +156,13 @@ class OfflineWindow(MainWindow):
         send_profile = DisplayProfile.load(profiles['SEND'])
         super().__init__(offline=True)
         self.owner = owner
+        dialogue_path = project['files']['dialogue']['path'] if project else profiles['RECV']
+        target = target_for_path(dialogue_path) or owner.emulator_target()
+        emulator_index = self.emulator.findData(target)
+        blocked = self.emulator.blockSignals(True)
+        self.emulator.setCurrentIndex(emulator_index)
+        self.emulator.blockSignals(blocked)
+        self.last_emulator_index = emulator_index
         self.source_path = Path(path).resolve()
         self.path.setText(str(Path(definitions_path).resolve()))
         self.display_profile_paths = dict(profiles)
@@ -329,7 +337,8 @@ class OfflineWindow(MainWindow):
                         merged=self.dialogue_panel.merge_checkbox.isChecked())
             expected_catalogs=self.loaded_catalog_hashes()
             catalogs={key:CATALOG_PATHS[key] for key in expected_catalogs}
-            common = dict(recv=profiles['RECV'], send=profiles['SEND'], dialogue=generation_profile('dialogue.json'))
+            common = dict(recv=profiles['RECV'], send=profiles['SEND'],
+                          dialogue=generation_profile('dialogue.json', self.emulator_target()))
             if self.multiple:
                 save_multiple_project(destination, common, self.replay_report['sources'], view, self.project_note,
                                       catalogs=catalogs,expected_catalog_hashes=expected_catalogs)

@@ -172,7 +172,15 @@ python -m tools.analyze_dialogues logs/SESSION/capture.jsonl --definitions clien
 使い方・識別範囲・書式は[分岐統合ガイド](dialogue-merging.md)を参照。
 起因・変数・隠れた条件式の判定は生成対象外。
 close応答後のワープ命令候補は[終了応答の扱い](dialogue-closing.md)を参照。
-rAthena会話コード生成は今後の対象。
+GUI のエミュレータ設定は観測ログと会話のプレビュー・出力に反映する。
+再解析プロジェクトは保存した会話プロファイルを使い、別のウィンドウの選択とは独立して表示する。
+全NPCの一括保存では、保存を開始したウィンドウのプロファイルを出力完了まで使う。
+rAthena では対応範囲の `0BA1`／`0BA2`／`0BA3`／`0BB5` を
+`setdialogalign`／`setdialogsize`／`setdialogpos`／`setdialogpospercent` に変換する。
+命令で受信値を再現できないときや、旧統合データで位置通知の種類が不明なときは観測コメントを出す。
+rAthena のクエストマーカーは `questinfo` の条件を判断するための観測コメントとして出力する。
+クエスト削除は `erasequest`。効果音は通知の間隔が 0 の場合に `soundeffect` の2引数で出力し、
+間隔が設定されている場合は観測コメントに残す。
 
 ### 外見変更通知01B0（2026-10-28）
 
@@ -232,6 +240,8 @@ rAthena `navigateto` → `clif_navigateTo` と対応する。
 ミニマップマーカーの`viewpoint`（0144）や mes 内 `<NAVI>` クリックリンクとは別経路。
 会話中の受信は`navigation_action`として同一フローへ時間紐付けし、
 `navigateto {map},{x},{y},{set_type},{hide},{spr_index};` を本文へ出す（起因は未確定）。
+rAthena では座標・MOB ID を符号なし16ビットとして解釈し、サーバーが生成する
+Type、座標、MOB ID の組み合わせと一致する場合にだけ命令候補を出す。
 会話外・close待ちは`navigation_active`演出観測として保持し、タイマーへは出さない
 （[未対応通知](unsupported-notifications.md#クライアントナビ開始08e2)）。
 実測例は `小さなトネリコの木#c1p1` の同行選択直後、および ygg 系会話のナビ。

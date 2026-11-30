@@ -367,6 +367,29 @@ class ProgressTraceTests(unittest.TestCase):
 
 
 class DialogueLayoutTests(unittest.TestCase):
+    def test_rathena_layout_keeps_absolute_and_percent_positions_distinct(self):
+        store, consume = ConversationActionTests().opened()
+        for pid, body in (
+            (0xba2, struct.pack('<II', 120, 240)),
+            (0xba3, struct.pack('<II', 30, 40)),
+            (0xbb5, struct.pack('<II', 30, 40)),
+            (0xba1, b'\x05'),
+            (0xbb5, struct.pack('<II', 101, 20)),
+        ):
+            consume(packet(pid, body))
+        consume(packet(0xb6, struct.pack('<I', 42)))
+        path = Path(__file__).resolve().parents[2] / 'config' / 'rathena' / 'dialogue.json'
+        item = store.sessions[0]
+        renderer = AurigaRenderer(path)
+        for code in (renderer.render(item), renderer.render_merged(build_merged([('log', item)])['groups'][0])):
+            self.assertIn('setdialogsize 240,120;', code)
+            self.assertIn('setdialogpos 30,40;', code)
+            self.assertIn('setdialogpospercent 30,40;', code)
+            self.assertIn('setdialogalign 5;', code)
+            self.assertIn('// rAthena 会話画面観測', code)
+            self.assertNotIn('setdialogpospercent 101,20;', code)
+        self.assertEqual(AurigaRenderer().render(item).count('mespos 30,40;'), 2)
+
     def test_layouts_validate_lengths_and_preserve_all_raw_values(self):
         from reconstruction.dialogue import decode_dialogue
         cases=[(0xba1,b'\xff','dialogue_alignment',{'alignment':255}),

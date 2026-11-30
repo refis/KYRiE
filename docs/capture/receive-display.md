@@ -29,9 +29,14 @@ GUI基本データの仕様は[基本データガイド](../observations/player-
 プロジェクト内を基準に解決する。再読込に失敗した場合は正常な前設定を維持し、
 ステータスバーに理由を出す。初回の読込が失敗した場合も受信・HEX・保存は継続できる。
 旧 `config/receive_display.json` は互換用として保持する。rAthena用は低優先度の
-`config/rathena/display.json` に分離した。受信ログ表示はAurigaと同数のPacketIDを持ち、
-フィールド定義は共有する。`getmdmapname` / `mdenter` などAuriga向けインスタンス書式は入れず、
-未照合の会話ウィンドウ命令（messize等）は実行形ではなく確認用コメントにする。
+`config/rathena/display.json` に分離した。受信ログ表示はAurigaと同数のPacketIDを持つ。
+rAthenaでは `0BA2` を幅・高さ、`0BA3` を座標、`0BB5` を百分率で表示し、
+`02F0` と NPC の残り時間を伝える `09D1` を別の観測として表示する。
+`08E2` の座標と MOB ID は符号なし16ビットとして表示する。
+これらの行には観測であることを示す `@` を付ける。
+観測から組み立てる命令候補にも受信プロファイルと同じエミュレータの生成書式を使う。
+[rAthena の送信処理](https://github.com/rathena/rathena/blob/master/src/map/clif.cpp)と
+[パケット定義](https://github.com/rathena/rathena/blob/master/src/map/packets_struct.hpp)を参照。
 `entity_metadata` は受信ログ表示ではfalseのまま。コード生成用の `dialogue.json` /
 `entity_metadata.json` / `status_ids.json` 等は `config/rathena/` に分離し、エミュレータ切替で
 切り替える（send_displayは共有）。復元の主目的と実装順は

@@ -49,7 +49,8 @@ class CameraObservationTests(unittest.TestCase):
         self.assertNotIn('OnTimer', code)
         profile = Path(__file__).resolve().parents[2] / 'config' / 'rathena' / 'dialogue.json'
         other = AurigaRenderer(profile).render(item)
-        self.assertFalse(any(line.strip().startswith('camerainfo ') for line in other.splitlines()))
+        self.assertEqual(other.count('camerainfo 1234,-2050,3000;'), 1)
+        self.assertEqual(other.count('// Camera observation:'), 2)
 
     def test_waiting_input_defers_action_and_invalid_packet_is_reported(self):
         store = DialogueStore()

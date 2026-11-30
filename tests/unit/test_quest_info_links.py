@@ -206,14 +206,17 @@ class QuestInfoLinkTests(unittest.TestCase):
         self.assertIn('OnQuestInfo:', code)
         self.assertIn('showevent 0, 1, "レイジー#ep20_end01";', code)
 
-    def test_rathena_profile_keeps_showevent_commented(self):
+    def test_rathena_quest_marker_output_preserves_evidence_without_legacy_label(self):
         item = self._talk_then([
-            addition(12345), marker(42, 8, 9, 0, 1), talk(0xb6, struct.pack('<I', 42)),
+            addition(12345), marker(42, 8, 9, 0, 1), talk(0x2b4, struct.pack('<I', 12345)),
+            talk(0xb6, struct.pack('<I', 42)),
         ])
         code = AurigaRenderer(Path('config/rathena/dialogue.json')).render(item)
-        self.assertIn('OnQuestInfo:', code)
-        self.assertTrue(any(line.strip().startswith('// showevent 0, 1,') for line in code.splitlines()))
-        self.assertFalse(any(line.strip().startswith('showevent ') for line in code.splitlines()))
+        self.assertIn('quest=12345, icon=0, color=1', code)
+        self.assertIn('erasequest 12345;', code)
+        self.assertNotIn('delquest 12345;', code)
+        self.assertNotIn('OnQuestInfo:', code)
+        self.assertFalse(any(line.strip().startswith(('showevent ', 'questinfo ')) for line in code.splitlines()))
 
     def test_render_quest_info_rejects_bad_label(self):
         with self.assertRaises(ValueError):

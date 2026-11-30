@@ -182,7 +182,7 @@ def quest_flow_rows(*conversations, quest_observations=()):
 
 
 def render_quest_info(links, templates, *, map_name=None):
-    """Render an OnQuestInfo label with associated showevent lines."""
+    """Render quest-marker evidence in the chosen profile's format."""
     links = list(links or ())
     if not links:
         return ''
@@ -190,7 +190,9 @@ def render_quest_info(links, templates, *, map_name=None):
     command = templates.get('showevent_quest')
     end = templates.get('end')
     indent = templates.get('indent', '    ')
-    if label != 'OnQuestInfo:' or not isinstance(command, str) or not isinstance(end, str):
+    evidence_only = isinstance(label, str) and label.startswith('//') and '\n' not in label and '\r' not in label
+    if ((label != 'OnQuestInfo:' and not evidence_only) or not isinstance(command, str)
+            or not isinstance(end, str) or (evidence_only and not command.lstrip().startswith('//'))):
         raise ValueError('OnQuestInfo templates are invalid')
     if end.strip() != 'end;':
         raise ValueError('OnQuestInfo end template is invalid')
@@ -204,7 +206,8 @@ def render_quest_info(links, templates, *, map_name=None):
         lines.append(indent + command.format(
             state=link['state'], kind=link['kind'], name=quoted,
             quest_id=link['quest_id'], x=link['x'], y=link['y']))
-    lines.append(indent + end)
+    if not evidence_only:
+        lines.append(indent + end)
     result = '\n'.join(lines) + '\n'
     if len(result) > 4 * 1024 * 1024:
         raise ValueError('OnQuestInfo output exceeds size limit')

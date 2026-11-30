@@ -16,6 +16,16 @@ from dataclasses import replace
 
 
 class DialogueTests(unittest.TestCase):
+    def test_rathena_sound_does_not_use_wire_interval_as_a_script_argument(self):
+        self.open()
+        for interval in (0, 250):
+            sound = b'voice.wav'.ljust(24, b'\0') + struct.pack('<BII', 1, interval, 42)
+            self.apply(0x1d3, sound)
+        renderer = AurigaRenderer(Path('config/rathena/dialogue.json'))
+        code = renderer.render(self.store.sessions[0])
+        self.assertIn('soundeffect "voice.wav",1;', code)
+        self.assertNotIn('soundeffect "voice.wav",1,250;', code)
+        self.assertIn('interval=250', code)
     def test_trailing_empty_menu_slots_preserve_original_text_and_reply_numbers(self):
         from reconstruction.dialogue import decode_dialogue
         from reconstruction.decoder import ObservationError

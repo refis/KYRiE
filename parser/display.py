@@ -184,6 +184,7 @@ class DisplayProfile:
         self.reference_names = (load_reference_names() if any(rule.get('decoder') in
             ('visual_effect_name','status_icon_name') for rule in self.rules.values()) else None)
         self.status_ids = None
+        self.emulator = None
 
     @classmethod
     def load(cls, path=DEFAULT_PROFILE):
@@ -194,15 +195,14 @@ class DisplayProfile:
             profile = cls(json.loads(path.read_text(encoding='utf-8-sig'), object_pairs_hook=_unique_object))
         except (KeyError, TypeError) as exc:
             raise ProfileError(f'Missing or invalid profile field: {exc}') from exc
-        if any(rule.get('decoder') == 'status_icon_name' for rule in profile.rules.values()):
-            from reconstruction.emulator_profiles import target_for_path
+        from reconstruction.emulator_profiles import target_for_path
+        profile.emulator = target_for_path(path)
+        if profile.emulator is not None and any(rule.get('decoder') == 'status_icon_name' for rule in profile.rules.values()):
             from reconstruction.conversation_actions import load_status_ids
-            target = target_for_path(path)
-            if target is not None:
-                try:
-                    profile.status_ids = load_status_ids(target=target)
-                except (OSError, ValueError):
-                    profile.status_ids = None
+            try:
+                profile.status_ids = load_status_ids(target=profile.emulator)
+            except (OSError, ValueError):
+                profile.status_ids = None
         return profile
 
     def _validate_rule(self, rule, samples):
@@ -277,7 +277,10 @@ class DisplayProfile:
 
 class ReceiveDisplay:
     def __init__(self, profile, direction='RECV', client_names=None, skill_names=None):
+        from reconstruction.emulator_profiles import target
         self.profile = profile
+        self.emulator = profile.emulator or target()
+        self.command_style = None
         if direction not in ('RECV', 'SEND'):
             raise ValueError('Unsupported display direction')
         self.direction = direction
@@ -291,8 +294,7 @@ class ReceiveDisplay:
         self.command_error = None
         self.command_index = 0
         if any(rule.get('decoder') == 'script_command' for rule in self.profile.rules.values()):
-            from reconstruction.script_commands import ScriptCommandStore
-            self.command_store = ScriptCommandStore()
+            self.command_store = self._new_command_store()
         self._needs_index = any(
             isinstance(spec, dict) and spec.get('index')
             for rule in self.profile.rules.values()
@@ -363,9 +365,13 @@ class ReceiveDisplay:
         self.command_records = []
         self.command_error = None
         self.command_index = 0
-        if any(rule.get('decoder') == 'script_command' for rule in self.profile.rules.values()):
-            from reconstruction.script_commands import ScriptCommandStore
-            self.command_store = ScriptCommandStore()
+        if self.command_store is not None:
+            self.command_store = self._new_command_store()
+
+    def _new_command_store(self):
+        from reconstruction.emulator_profiles import profile
+        from reconstruction.script_commands import ScriptCommandStore, load_policy
+        return ScriptCommandStore(load_policy(profile('script_commands.json', self.emulator)))
 
     def observe(self, event):
         update = self.players.apply(event)
@@ -413,10 +419,14 @@ class ReceiveDisplay:
                 if self.command_error:
                     raise ValueError(self.command_error)
                 from reconstruction.auriga import AurigaRenderer
+                from reconstruction.emulator_profiles import profile as generation_profile
                 from reconstruction.script_commands import render_command
                 derived = dict(SCRIPT_FIELDS)
                 if self.command_records:
-                    derived['command_text'] = '\n'.join(render_command(row['fields'], AurigaRenderer().templates) for row in self.command_records)
+                    if self.command_style is None:
+                        self.command_style = AurigaRenderer(generation_profile('dialogue.json', self.emulator)).templates
+                    derived['command_text'] = '\n'.join(render_command(row['fields'], self.command_style)
+                                                       for row in self.command_records)
                     derived['command_kind'] = self.command_records[-1]['fields']['command']
                 if not derived['command_text']:
                     return DisplayResult(rule['name'], '', 'decoded', derived)
@@ -583,9 +593,10 @@ class ReceiveDisplay:
                 fields['walk_wait_extra'] = values['walk_wait_extra']
                 fields['walk_wait_ms'] = values['walk_wait_ms']
             from reconstruction.identity_protection import apply_to_display_values, identity_from_player
+            from reconstruction.emulator_profiles import profile as generation_profile
             player_state = self.players.states.get((0, event.flow_id or event.connection))
             identity = identity_from_player(player_state)
-            render_values = apply_to_display_values(values, identity)
+            render_values = apply_to_display_values(values, identity, generation_profile('identity_protection.json', self.emulator))
             if 'actor_id' in render_values and event.packet_id != 0x446:
                 # Rebuild after protection so self stays "self" and NPC names stay literal.
                 # showevent keeps the comment built from packet coords / 9999 label above.

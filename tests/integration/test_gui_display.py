@@ -978,11 +978,21 @@ class DisplayGuiTests(WindowTestCase):
         w.reload_display()
         self.assertEqual([result.text for result in w.display_results], before)
 
-    def test_emulator_preset_changes_receive_display_only(self):
+    def test_emulator_preset_changes_receive_display_and_conversation(self):
+        from tests.support.dialogue import packet
+
         w = self.window
         w.add_packet(event(0xB5, bytes(4)))
         w.add_packet(event(0x89, struct.pack('<IB', 42, 7), direction='SEND'))
         original_send = w.display_results[1].text
+        for item in (packet(0x90, struct.pack('<IB', 42, 1), 'SEND'),
+                     packet(0xb4, struct.pack('<I', 42) + b'hello\0'),
+                     packet(0xbb5, struct.pack('<II', 30, 40)),
+                     packet(0xb6, struct.pack('<I', 42))):
+            w.add_packet(item)
+        w.refresh_entity_views()
+        w.dialogue_panel.selection.setCurrentIndex(w.dialogue_panel.selection.count() - 1)
+        self.assertIn('mespos 30,40;', w.dialogue_panel.code.toPlainText())
         w.emulator.setCurrentIndex(1)
         self.assertEqual(Path(w.display_path.text()).parent.name, 'rathena')
         self.assertIn(0xB5, w.presenter.profile.rules)
@@ -990,9 +1000,16 @@ class DisplayGuiTests(WindowTestCase):
         self.assertEqual(w.display_results[0].text, 'next;')
         self.assertEqual(w.display_results[1].text, original_send)
         self.assertIn('rAthena', w.mode_summary.text())
+        self.assertIn('@setdialogpospercent 30, 40;', w.display_log.toPlainText())
+        self.assertIn('setdialogpospercent 30,40;', w.dialogue_panel.code.toPlainText())
+        path = Path(self.log_folder.name) / 'rathena-dialogue.txt'
+        with patch('gui.dialogues.QFileDialog.getSaveFileName', return_value=(str(path), '')):
+            w.dialogue_panel.save(False)
+        self.assertIn('setdialogpospercent 30,40;', path.read_text(encoding='utf-8'))
         w.emulator.setCurrentIndex(0)
         self.assertEqual(w.display_path.text(), str(DEFAULT_PROFILE))
         self.assertIn(0x99D, w.presenter.profile.rules)
+        self.assertIn('mespos 30,40;', w.dialogue_panel.code.toPlainText())
 
     def test_broken_emulator_preset_retains_previous_profile(self):
         w = self.window

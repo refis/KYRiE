@@ -1,13 +1,27 @@
 """Active emulator generation-profile root. Display/send stay on their own loaders."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 CONFIG_ROOT = Path(__file__).resolve().parents[1] / 'config'
 TARGETS = frozenset({'auriga', 'rathena'})
 _ACTIVE = 'auriga'
+_OVERRIDE = ContextVar('emulator_generation_target', default=None)
 
 
 def target():
-    return _ACTIVE
+    return _OVERRIDE.get() or _ACTIVE
+
+
+@contextmanager
+def using_target(name):
+    if name not in TARGETS:
+        raise ValueError(f'Unsupported emulator target: {name}')
+    token = _OVERRIDE.set(name)
+    try:
+        yield
+    finally:
+        _OVERRIDE.reset(token)
 
 
 def set_target(name):
@@ -19,7 +33,7 @@ def set_target(name):
 
 
 def profile(filename, target_name=None):
-    name = target_name or _ACTIVE
+    name = target_name or target()
     if name not in TARGETS:
         raise ValueError(f'Unsupported emulator target: {name}')
     if not isinstance(filename, str) or not filename or '/' in filename or '\\' in filename or '..' in filename:

@@ -14,6 +14,36 @@ from parser.display import DEFAULT_PROFILE, DEFAULT_SEND_PROFILE, DisplayProfile
 
 
 class DisplayTests(unittest.TestCase):
+    def test_rathena_dialogue_layout_and_progress_observe_server_packet_meanings(self):
+        path = Path(__file__).resolve().parents[2] / 'config' / 'rathena' / 'display.json'
+        display = ReceiveDisplay(DisplayProfile.load(path))
+        cases = (
+            (0x02b4, struct.pack('<I', 12345), 'erasequest 12345;'),
+            (0x0192, struct.pack('<HHH16s', 10, 20, 3, b'prontera'),
+             '@map_cell map="prontera", x=10, y=20, type=3;'),
+            (0x0ba2, struct.pack('<ii', 200, 400), '@setdialogsize 400, 200;'),
+            (0x0ba3, struct.pack('<ii', 10, 20), '@setdialogpos 10, 20;'),
+            (0x0bb5, struct.pack('<ii', 75, 25), '@setdialogpospercent 75, 25;'),
+            (0x0ba1, b'\x02', '@setdialogalign 2;'),
+            (0x02f0, struct.pack('<II', 0x123456, 8), '@progressbar seconds=8, color=0x123456;'),
+            (0x09d1, struct.pack('<III', 42, 0x123456, 8),
+             '@progressbar_npc remaining=8s, color=0x123456, aid=42;'),
+            (0x08e2, struct.pack('<BBB16sHHH', 3, 2, 1, b'prontera', 0, 0, 40000),
+             '@navigateto map="prontera", x=0, y=0, flag=2, hide=1, mob=40000, type=3;'),
+        )
+        for pid, body, expected in cases:
+            with self.subTest(pid=pid):
+                self.assertEqual(display.decode(event(pid, body)).text, expected)
+
+    def test_script_command_observations_follow_the_loaded_profile_not_the_global_target(self):
+        from reconstruction.emulator_profiles import using_target
+        root = Path(__file__).resolve().parents[2] / 'config'
+        packet = event(0xb8f, struct.pack('<I', 101638))
+        for selected, other, command in (('rathena', 'auriga', 'item_reform(101638);'),
+                                         ('auriga', 'rathena', 'openreform 101638;')):
+            with self.subTest(selected=selected), using_target(other):
+                display = ReceiveDisplay(DisplayProfile.load(root / selected / 'display.json'))
+                self.assertIn(command, display.decode(packet).text)
     def test_book_and_refine_ui_notifications_display_observed_values(self):
         display = ReceiveDisplay(DisplayProfile.load())
         book = display.decode(event(0x294, struct.pack('<ii', 11000, 7)))
@@ -207,7 +237,6 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(display.decode(variable(0xB4, struct.pack('<I', 42) + 'hi'.encode('cp932') + b'\0')).text,
                          'mes "hi";')
         self.assertEqual(display.decode(map_packet('1@toy.gat')).text, 'warp "1@toy.gat", 100, 120;')
-        self.assertTrue(display.decode(event(0xBA2, struct.pack('<II', 10, 20))).text.startswith('// messize'))
         self.assertEqual(display.decode(event(0x142, struct.pack('<I', 42))).text, 'input .@num;')
         self.assertEqual(display.decode(event(0x1D4, struct.pack('<I', 42))).text, 'input .@str$;')
         self.assertNotIn("'@", text)
