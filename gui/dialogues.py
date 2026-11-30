@@ -323,7 +323,11 @@ class DialoguePanel(QWidget):
         if hasattr(window, 'script_indent'):
             from storage.user_settings import indent_value
             indent = indent_value(window.script_indent.currentData())
-        return AurigaRenderer(identity=identity_from_player(state), indent=indent)
+        path = None
+        if hasattr(window, 'emulator_target'):
+            from reconstruction.emulator_profiles import profile
+            path = profile('dialogue.json', window.emulator_target())
+        return AurigaRenderer(path, identity=identity_from_player(state), indent=indent)
 
     def json_state(self):
         item=self.selected()
@@ -1022,7 +1026,7 @@ class DialoguePanel(QWidget):
                                                   (group or {}).get('presentation_check'))
             protected = self.export_protected_paths()
             path, _ = QFileDialog.getSaveFileName(self, '配置付きNPC編集用候補を保存',
-                                                 f'npc-conversation-{item.id}.txt', 'Auriga script (*.txt)')
+                                                 f'npc-conversation-{item.id}.txt', 'NPC script (*.txt)')
             if path:
                 save_observation_text(path, text, protected)
         except (OSError, ValueError) as exc:

@@ -223,7 +223,7 @@
           "type": "u32"
         }
       },
-      "template": "delquest {quest_id};"
+      "template": "erasequest {quest_id};"
     },
     {
       "ids": [
@@ -300,7 +300,7 @@
           "type": "u32"
         }
       },
-      "template": "progressbar {seconds};\t//color={color:#08x}"
+      "template": "@progressbar seconds={seconds}, color={color:#08x};"
     },
     {
       "ids": [
@@ -321,7 +321,7 @@
           "type": "u32"
         }
       },
-      "template": "progressbar {seconds};\t//color={color:#08x}, aid={actor_id}"
+      "template": "@progressbar_npc remaining={seconds}s, color={color:#08x}, aid={actor_id};"
     },
     {
       "ids": [
@@ -382,18 +382,18 @@
         },
         "x": {
           "offset": 21,
-          "type": "i16"
+          "type": "u16"
         },
         "y": {
           "offset": 23,
-          "type": "i16"
+          "type": "u16"
         },
         "spr_index": {
           "offset": 25,
-          "type": "i16"
+          "type": "u16"
         }
       },
-      "template": "@navigation map: {map:q}, type: {type}, set: {set_type}, hide: {hide}, x: {x}, y: {y}, spr: {spr_index}"
+      "template": "@navigateto map={map:q}, x={x}, y={y}, flag={set_type}, hide={hide}, mob={spr_index}, type={type};"
     },
     {
       "ids": [
@@ -467,7 +467,7 @@
           "length": 16
         }
       },
-      "template": "setcell {map:q}, {x}, {y}, {kind};"
+      "template": "@map_cell map={map:q}, x={x}, y={y}, type={kind};"
     },
     {
       "ids": [
@@ -493,7 +493,7 @@
           "type": "u32"
         }
       },
-      "template": "soundeffect {sound:q}, {kind}, {interval};\t// {actor_comment}"
+      "template": "@soundeffect {sound:q}, mode={kind}, interval={interval};\t// {actor_comment}"
     },
     {
       "ids": [
@@ -507,7 +507,7 @@
           "length": 24
         }
       },
-      "template": "musiceffect {music:q};"
+      "template": "@bgm {music:q};"
     },
     {
       "ids": [
@@ -524,7 +524,7 @@
           "type": "string"
         }
       },
-      "template": "musiceffect {music:q},{kind};",
+      "template": "@bgm {music:q}, mode={kind};",
       "min_length": 6
     },
     {
@@ -683,7 +683,7 @@
           "type": "u32"
         }
       },
-      "template": "achievement {achievement_id};"
+      "template": "@achievement {achievement_id};"
     },
     {
       "ids": [
@@ -698,7 +698,7 @@
           "add": -2
         }
       },
-      "template": "itempreview {index};"
+      "template": "@item_preview index={index};"
     },
     {
       "ids": [
@@ -876,32 +876,42 @@
       "fields": {
         "height": {
           "offset": 2,
-          "type": "u32"
+          "type": "i32"
         },
         "width": {
           "offset": 6,
-          "type": "u32"
+          "type": "i32"
         }
       },
-      "template": "// messize {height},{width}; // 会話ウィンドウサイズ観測。rAthena命令対応は未照合。"
+      "template": "@setdialogsize {width}, {height};"
     },
     {
       "ids": [
-        "0BA3",
-        "0BB5"
+        "0BA3"
       ],
       "name": "Dialogue position",
       "fields": {
         "x": {
           "offset": 2,
-          "type": "u32"
+          "type": "i32"
         },
         "y": {
           "offset": 6,
-          "type": "u32"
+          "type": "i32"
         }
       },
-      "template": "// mespos {x},{y}; // 会話ウィンドウ位置観測。rAthena命令対応は未照合。"
+      "template": "@setdialogpos {x}, {y};"
+    },
+    {
+      "ids": [
+        "0BB5"
+      ],
+      "name": "Dialogue position percent",
+      "fields": {
+        "x": {"offset": 2, "type": "i32"},
+        "y": {"offset": 6, "type": "i32"}
+      },
+      "template": "@setdialogpospercent {x}, {y};"
     },
     {
       "ids": [
@@ -914,7 +924,7 @@
           "type": "u8"
         }
       },
-      "template": "// mesalign {alignment}; // 会話整列観測。rAthena命令対応は未照合。"
+      "template": "@setdialogalign {alignment};"
     },
     {
       "ids": [
@@ -2492,7 +2502,7 @@
       ],
       "name": "Refine UI open",
       "min_length": 2,
-      "template": "@openrefineui;"
+      "template": "@refineui;"
     }
   ],
   "walk_npc_speed_template": "setnpcspeed {speed},{actor_name:q};\t// {actor_comment}",

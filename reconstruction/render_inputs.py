@@ -29,24 +29,32 @@ def render_profile_size(path):
 @dataclass(frozen=True)
 class NpcRenderInputs:
     files: dict
+    target: str
 
     @contextmanager
     def activate(self):
+        from reconstruction.emulator_profiles import using_target
         token=_ACTIVE.set(self.files)
-        try:yield
+        try:
+            with using_target(self.target):
+                yield
         finally:_ACTIVE.reset(token)
 
 
 def freeze_npc_render_inputs():
-    from reconstruction.emulator_profiles import profile
+    from reconstruction.emulator_profiles import profile, target
+    emulator = target()
     files={}
-    for name in ('dialogue.json', 'shops.json', 'barters.json', 'entity_metadata.json',
-                 'status_ids.json', 'identity_protection.json'):
-        path=profile(name).absolute()
+    names = ('dialogue.json', 'shops.json', 'barters.json', 'entity_metadata.json',
+             'status_ids.json', 'identity_protection.json')
+    # Some renderers use the Auriga files for missing optional template keys.
+    paths = dict.fromkeys(profile(name, name_space).absolute()
+                          for name_space in (emulator, 'auriga') for name in names)
+    for path in paths:
         try:
             with path.open('rb') as stream:data=stream.read(MAX_PROFILE_BYTES+1)
             files[path]=data if len(data)<=MAX_PROFILE_BYTES else ValueError('生成書式は1ファイル2MiB以内にしてください。')
         except OSError as exc:
             # Keep the previous lazy-loading behavior for an unused missing profile.
             files[path]=exc
-    return NpcRenderInputs(files)
+    return NpcRenderInputs(files, emulator)

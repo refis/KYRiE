@@ -32,6 +32,7 @@ STYLE_FIELDS = {'indent': set(), 'block_open': set(), 'block_close': set(), 'swi
                 'input_number_observation': {'value'}, 'input_text_observation': {'value'}}
 PRESENTATION_FIELDS = {'dialogue_size': {'height', 'width'},
                        'dialogue_position': {'x', 'y'}, 'dialogue_alignment': {'alignment'}, 'emotion': {'value'}, 'effect': {'value'}, 'effect_remove': {'value'}, 'sound': {'sound', 'mode', 'interval'},
+                       'sound_review': {'sound', 'mode', 'interval'},
                        'effect_value': {'effect_id', 'value'}, 'external_effect_value': {'effect_id', 'value', 'target'},
                        'event_marker': {'x', 'y', 'state', 'kind'},
                        'external_event_marker': {'x', 'y', 'state', 'kind', 'target'},
@@ -95,6 +96,8 @@ for _command in ('hideonnpc', 'hideoffnpc', 'cloakonnpc', 'cloakoffnpc'):
     FILE_FIELDS[_command + '_target_id'] = {'target', 'actor_id'}
 FILE_FIELDS.update({'camera_action': {'range', 'rotation', 'latitude'}, 'camera_review': {'show', 'range', 'rotation', 'latitude'}, 'unittalk_target': {'text', 'target'}, 'progress_action': {'seconds', 'color'},
                     'navigation_action': {'type', 'set_type', 'hide', 'map_name', 'x', 'y', 'spr_index'},
+                    'navigation_review': {'type', 'set_type', 'hide', 'map_name', 'x', 'y', 'spr_index'},
+                    'dialogue_position_percent': {'x', 'y'}, 'dialogue_layout_review': {'kind', 'evidence'},
                     'status_start': {'symbol', 'duration', 'value'}, 'status_end': {'symbol'},
                     'status_review': {'evidence'}, 'action_observation': {'evidence'}, 'action_wait_review': set()})
 for _command, _args in COMMAND_ARGS.items():
@@ -178,6 +181,7 @@ class AurigaRenderer:
         from reconstruction.emulator_profiles import profile
         path, self._target = _dialogue_profile(path)
         self.identity = dict(identity or {})
+        self.identity_profile = profile('identity_protection.json', self._target)
         self.status_ids = load_status_ids(profile('status_ids.json', self._target), target=self._target)
         self.templates = read_render_json(path)
         if not isinstance(self.templates, dict):
@@ -201,7 +205,7 @@ class AurigaRenderer:
             raise ValueError('Indent must contain 1..16 spaces or tabs')
 
     def _text(self, value):
-        return quote_text(value, self.identity)
+        return quote_text(value, self.identity, self.identity_profile)
 
     def render(self, conversation, presentation_check=None, shop_call_name=None, *, include_initialization=True, identity=None):
         if identity is not None:
@@ -727,7 +731,21 @@ class AurigaRenderer:
                     reference = self.templates['instance_npc_reference'].format(name=reference)
                 emit('unittalk_target', depth, text=self._text(fields['text']), target=reference)
             elif kind in ('dialogue_size','dialogue_position','dialogue_alignment'):
-                emit(kind, depth, **fields)
+                if self._target == 'rathena':
+                    key, limit = kind, 32767
+                    values = {name: value for name, value in fields.items() if name != 'packet_id'}
+                    if kind == 'dialogue_alignment':
+                        limit = 5
+                    elif kind == 'dialogue_position' and fields.get('packet_id') == 0xbb5:
+                        key, limit = 'dialogue_position_percent', 100
+                    elif kind == 'dialogue_position' and fields.get('packet_id') != 0xba3:
+                        limit = -1
+                    if all(0 <= value <= limit for value in values.values()):
+                        emit(key, depth, **values)
+                    else:
+                        emit('dialogue_layout_review', depth, kind=kind, evidence=json.dumps(fields, sort_keys=True))
+                else:
+                    emit(kind, depth, **fields)
             elif kind == 'progress_action':
                 if not 0 <= fields['seconds'] <= 2147483 or not 0 <= fields['color'] <= 0xffffffff:
                     raise ValueError('Invalid progressbar values')
@@ -740,11 +758,17 @@ class AurigaRenderer:
                 else:
                     emit('camera_action', depth, **arguments)
             elif kind == 'navigation_action':
-                # Auriga navigateto (auriga/auriga#97): map[,x,y,flag,hide,mob id].
-                # Emit observed wire fields; type is derived server-side from x/y/mob.
-                emit('navigation_action', depth, type=fields['type'], set_type=fields['set_type'],
-                     hide=fields['hide'], map_name=_quote(fields['map_name']), x=fields['x'], y=fields['y'],
-                     spr_index=fields['spr_index'])
+                values = dict(fields, map_name=_quote(fields['map_name']))
+                key = 'navigation_action'
+                if self._target == 'rathena':
+                    for name in ('x', 'y', 'spr_index'):
+                        values[name] &= 0xffff
+                    x, y, mob = (values[name] for name in ('x', 'y', 'spr_index'))
+                    wire_type = 3 if mob else 0 if x and y else 1
+                    if (values['type'] != wire_type or (wire_type != 0 and (x or y))
+                            or values['hide'] not in (0, 1) or not fields['map_name']):
+                        key = 'navigation_review'
+                emit(key, depth, **values)
             elif kind == 'status_action':
                 entry = self.status_ids.get(str(fields['effect_id']))
                 if entry and fields['flag'] == 0:
@@ -774,7 +798,8 @@ class AurigaRenderer:
                     values['color'] = f'0x{fields["color"] & 0xffffff:06X}'
                 emit('viewpoint' if supported else 'viewpoint_observation', depth, **values)
             elif kind == 'sound':
-                emit('sound', depth, sound=_quote(fields['sound']), mode=fields['mode'], interval=fields['interval'])
+                key = 'sound_review' if self._target == 'rathena' and fields['interval'] != 0 else 'sound'
+                emit(key, depth, sound=_quote(fields['sound']), mode=fields['mode'], interval=fields['interval'])
             elif kind == 'cutin':
                 cutin = fields['position'] != 255
                 emit('cutin', depth, image=_quote(fields['image']), position=fields['position'])

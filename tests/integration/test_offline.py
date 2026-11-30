@@ -337,10 +337,12 @@ class OfflineReplayTests(WindowTestCase):
 
     def test_project_roundtrip_restores_view_notes_and_rejects_changed_inputs(self):
         path, definitions = self.recording()
+        self.window.emulator.setCurrentIndex(self.window.emulator.findData('rathena'))
         with patch('gui.main_window.QFileDialog.getOpenFileName', return_value=(str(path), '')):
             self.window.open_recording()
         child = self.window.offline_windows[0]
         self.wait_until(lambda: child.save_project_action.isEnabled())
+        self.assertEqual(child.dialogue_panel.renderer()._target, 'rathena')
         child.filter.setText('00B4')
         child.display_timestamps.setChecked(True)
         child.workspace_tabs.setCurrentWidget(child.dialogue_panel)
@@ -351,6 +353,7 @@ class OfflineReplayTests(WindowTestCase):
         self.assertTrue(project_path.is_file())
         code = child.dialogue_panel.code.toPlainText()
         child.close()
+        self.window.emulator.setCurrentIndex(self.window.emulator.findData('auriga'))
         with patch('gui.main_window.QFileDialog.getOpenFileName', return_value=(str(project_path), '')):
             self.window.open_project()
         restored = self.window.offline_windows[0]
@@ -361,6 +364,8 @@ class OfflineReplayTests(WindowTestCase):
             self.assertIs(restored.workspace_tabs.currentWidget(), restored.dialogue_panel)
             self.assertEqual(restored.project_note, '同じ選択肢を再観測する')
             self.assertEqual(restored.dialogue_panel.code.toPlainText(), code)
+            self.assertEqual(restored.dialogue_panel.renderer()._target, 'rathena')
+            self.assertEqual(self.window.dialogue_panel.renderer()._target, 'auriga')
             self.assertEqual(len(self.window.events), 0)
         finally:
             restored.close()

@@ -108,6 +108,9 @@ class ResourceAdoptionTests(unittest.TestCase):
         code = AurigaRenderer().render(item)
         self.assertIn('getexp 500,0,0;', code)
         self.assertIn('getexp 0,15,0;', code)
+        rathena_code = AurigaRenderer('config/rathena/dialogue.json').render(item)
+        self.assertIn('getexp 500,0;', rathena_code)
+        self.assertIn('getexp 0,15;', rathena_code)
         unknown = next(row for row in item.resource_observations
                        if row['kind'] == 'base_exp' and not row['fields']['delta_known'])
         store.set_resource_adoption(item, unknown['packet_index'], True)

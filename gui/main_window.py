@@ -193,6 +193,8 @@ class MainWindow(QMainWindow):
             self.startup_checklist_seen = False
             return f'ユーザー設定を読み込めません（既定値を使用）: {exc}'
         user_settings.apply_to_window(self, document)
+        if self.offline:
+            return ''
         try:
             set_target(document['emulator'])
         except ValueError as exc:
@@ -649,6 +651,7 @@ class MainWindow(QMainWindow):
 
     def save_all_npcs(self):
         if self.workspace_closing or self.display_export is not None:return
+        from reconstruction.emulator_profiles import using_target
         from reconstruction.npc_bundle import build_npc_bundle
         try:
             merge = self.dialogue_panel.merge_checkbox.isChecked()
@@ -664,22 +667,23 @@ class MainWindow(QMainWindow):
             # Same touch_warp_inferences the dialogue merge/trial UI already uses.
             touch_inferences = list(self.dialogues.touch_warp_inferences)
             prepared=None
-            if large:
-                from reconstruction.report_snapshot import freeze_npc_report
-                prepared=freeze_npc_report(entities,self.dialogues.sessions,sources,merge=merge,
-                                          shops=self.shops.records,barters=self.barters.records,identity=identity,
-                                          client_names=getattr(self,'client_names',None), indent=indent,
-                                          touch_inferences=touch_inferences)
-            report=None if prepared is not None else build_npc_bundle(entities,self.dialogues.sessions,
-                sources,merge=merge,shops=self.shops.records,barters=self.barters.records,identity=identity,
-                client_names=getattr(self,'client_names',None), indent=indent,
-                touch_inferences=touch_inferences)
+            with using_target(self.emulator_target()):
+                if large:
+                    from reconstruction.report_snapshot import freeze_npc_report
+                    prepared=freeze_npc_report(entities,self.dialogues.sessions,sources,merge=merge,
+                                              shops=self.shops.records,barters=self.barters.records,identity=identity,
+                                              client_names=getattr(self,'client_names',None), indent=indent,
+                                              touch_inferences=touch_inferences)
+                report=None if prepared is not None else build_npc_bundle(entities,self.dialogues.sessions,
+                    sources,merge=merge,shops=self.shops.records,barters=self.barters.records,identity=identity,
+                    client_names=getattr(self,'client_names',None), indent=indent,
+                    touch_inferences=touch_inferences)
             if report is not None and not report['entries'] and not report['excluded']:
                 raise ValueError('NPCの観測がありません。')
             mode = '統合' if merge else '個別'
             path, _ = QFileDialog.getSaveFileName(self, f'全NPCを保存（会話: {mode}）',
                                                 'all-placed-npcs-merged.txt' if merge else 'all-placed-npcs-individual.txt',
-                                                'Auriga script (*.txt);;JSON (*.json)')
+                                                'NPC script (*.txt);;JSON (*.json)')
             if not path:
                 return
             protected = [*sources.values(), self.path.text()]
@@ -709,6 +713,7 @@ class MainWindow(QMainWindow):
     def save_npc_metadata(self):
         from dataclasses import asdict
         from reconstruction.auriga import AurigaRenderer
+        from reconstruction.emulator_profiles import using_target
         from storage.observation_export import save_observations, save_observation_text
         index = self.npc_panel.table.currentIndex()
         rows = self.npc_panel.model.rows
@@ -718,11 +723,12 @@ class MainWindow(QMainWindow):
             entity = asdict(rows[index.row()])
             from storage.user_settings import indent_value
             indent = indent_value(self.script_indent.currentData()) if hasattr(self, 'script_indent') else None
-            code = AurigaRenderer(indent=indent).render_npc_metadata_file(entity)
+            with using_target(self.emulator_target()):
+                code = AurigaRenderer(indent=indent).render_npc_metadata_file(entity)
             sources = dict(self.world_sources)
             path, _ = QFileDialog.getSaveFileName(self, 'NPCの配置・初期化のみを保存',
                                                 f'npc-init-{entity["actor_id"]}.txt',
-                                                'Auriga script (*.txt);;JSON (*.json)')
+                                                'NPC script (*.txt);;JSON (*.json)')
             if not path:
                 return
             protected = [*sources.values(), self.path.text()]
@@ -758,6 +764,9 @@ class MainWindow(QMainWindow):
         self.table.scrollToItem(self.table.item(row, 0))
         self.show_selected()
 
+    def emulator_target(self):
+        return self.emulator.itemData(getattr(self, 'last_emulator_index', 0))
+
     def select_emulator_profile(self, index):
         from reconstruction.emulator_profiles import set_target
         target = self.emulator.currentData()
@@ -773,7 +782,8 @@ class MainWindow(QMainWindow):
             return
         def committed():
             try:
-                set_target(target)
+                if not self.offline:
+                    set_target(target)
             except ValueError as exc:
                 self.show_capture_status(f'表示形式を変更できません（前の設定を維持）: {exc}')
                 self.emulator.blockSignals(True)
@@ -789,6 +799,7 @@ class MainWindow(QMainWindow):
             if self.selected_display_direction.upper()=='RECV':
                 self.display_path.setText(str(path))
             self.update_capture_summary()
+            self.dialogue_panel.refresh_selected()
         self._reformat_with(self._make_display(profile),on_complete=committed)
 
     def save_capture_log(self):

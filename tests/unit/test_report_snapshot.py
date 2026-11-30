@@ -124,3 +124,17 @@ class ReportSnapshotTests(unittest.TestCase):
                     frozen=prepared.build()
                 self.assertEqual(frozen,expected)
                 self.assertNotIn('messize 180,999;',frozen['auriga'])
+
+    def test_rathena_bundle_keeps_its_profile_when_built_under_auriga(self):
+        from reconstruction.emulator_profiles import using_target
+        from reconstruction.report_snapshot import freeze_npc_report
+        from tests.support.dialogue import layout_conversation
+
+        with using_target('rathena'):
+            prepared = freeze_npc_report([], [layout_conversation()], {0: 'source.jsonl'}, merge=True)
+        with using_target('auriga'):
+            report = prepared.build()
+        self.assertFalse(report['excluded'])
+        self.assertIn('setdialogsize 280,180;', report['auriga'])
+        self.assertIn('setdialogpos 10,20;', report['auriga'])
+        self.assertNotIn('messize ', report['auriga'])

@@ -252,6 +252,8 @@ def conversation_path(source_ref, conversation, strict=True):
     scheduled = {}
     for row in conversation.actions:
         fields = {key: value for key, value in row['fields'].items() if not (row['kind'] == 'status_action' and key == 'tick')}
+        if row['kind'] == 'dialogue_position':
+            fields['packet_id'] = row['packet_id']
         if row['kind'] == 'visibility_action':
             fields = {key: fields[key] for key in ('commands', 'target')}
         scheduled.setdefault(row['after_step_index'], []).append((row['kind'], fields, row))
@@ -483,7 +485,7 @@ def _wait_layout_signature(actions, steps, index):
             return None
         packets.add(row['packet_index'])
         previous_time = row['timestamp']
-    return tuple((row['kind'], json.dumps(row['fields'], sort_keys=True, ensure_ascii=True))
+    return tuple((row['kind'], row['packet_id'], json.dumps(row['fields'], sort_keys=True, ensure_ascii=True))
                  for row in ordered)
 
 
